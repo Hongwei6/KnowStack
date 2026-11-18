@@ -49,11 +49,23 @@ know-engine/
 
 本机开发：复制凭据到 `src/main/resources/application-local.yml`（已 gitignore），再 `mvn spring-boot:run`。
 
+macOS 开发时先确认 `mvn -v` 使用 JDK 21；若系统启用了 SOCKS 代理，需让本地与 ZeroTier 网段直连，避免 MySQL 握手时报 `Communications link failure` / `EOFException`：
+
+```sh
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+export PATH="$JAVA_HOME/bin:$PATH"
+mvn spring-boot:run '-Dspring-boot.run.jvmArguments=-DsocksNonProxyHosts=localhost|127.*|[::1]|10.244.* -Dhttp.nonProxyHosts=localhost|127.*|[::1]|10.244.*'
+```
+
+IDEA 的 `KnowEngineApplication` 运行配置同样使用 JDK 21，并在 VM options 中设置 `-DsocksNonProxyHosts=localhost|127.*|[::1]|10.244.* -Dhttp.nonProxyHosts=localhost|127.*|[::1]|10.244.*`，修改后重启应用。前者覆盖 MySQL 等套接字连接，后者覆盖 XXL-Job Admin 注册等 HTTP/HTTPS 请求；只设置前者仍可能导致 `ExecutorRegistryThread` 注册超时。Java 的这些参数使用通配符，不使用系统代理排除列表的 CIDR 写法。
+
 数据库初始文件：`src/main/resources/sql/tables.sql`、`retrieve_tables.sql`（MySQL `knowstack` 库）及 `src/main/resources/neo4j/test-data.cypher`。需要时手动执行；应用启动不自动导入。**不要在已有图数据库整份执行 `test-data.cypher`：其中包含 `MATCH (n) DETACH DELETE n` 和删除约束的语句。**
 
 持久化模型按 `tables.sql` 的 12 张表建立：`document/entity|mapper`（文档、版本、片段、表元数据）、`chat/entity|mapper`（会话、消息）、`business/entity|mapper`（车辆、订单、员工、用户）及 `rag/entity|mapper`（问答缓存）。Mapper 继承 MyBatis-Plus `BaseMapper`，由应用入口统一扫描；`lock_version` 启用乐观锁，带 `deleted` 字段的表启用逻辑删除。SQL `JSON` 列在实体中保留原始 JSON 字符串，不自动解析为对象。
 
 模型由 `ai/config/AiModelConfig` 注册为 LangChain4j 的 `EmbeddingModel`、`ChatModel` 和 `StreamingChatModel`。本机 API Key 放在已忽略的 `application-local.yml`，部署时使用 `DEEPSEEK_API_KEY`；切勿提交密钥。XXL-Job 原 2.3.0 容器保留为 `xxl-job-admin-pre242`，升级前数据库备份位于 T480s 的 `~/xxl_job-before-2.4.2.sql`。
+
+AI Services 显式绑定 `AiModelConfig` 的 Bean：意图识别使用 `chatModel`，通用流式聊天使用 `streamingChatModel` 和基于 `DatabaseChatMemoryStore` 的 `chatMemoryProvider`（最近 10 条消息）。不要引用旧的 `openAiStreamingChatModel` 或 `langchain4j.open-ai.chat-model.*` 配置。Neo4j 仅使用 Spring Boot 的 Driver 与 LangChain4j 图检索依赖，不引入 Neo4j 向量库 starter；文档向量存储使用 Elasticsearch。
 
 PDF/Word（`.pdf/.doc/.docx`）上传：`POST /api/documents/upload` 将原文件存 MinIO、文档/版本记录写 MySQL，事务提交后发布 `Uploaded` 事件。`document/event/DocumentEventListener` 的异步处理器接力：`Uploaded` → MinerU 解析为 Markdown（含图片描述与存储）→ `Converted` → `DocumentSplitService` 保存有序父子分段 → `Chunked` → `SegmentEmbeddingService` 写 Elasticsearch，状态到 `VECTOR_STORED`。Markdown（`.md`）/TXT（`.txt`）跳过 MinerU 直接进入同流水线：正文即源文件，`![...](http…)` 引用的远程图片在转换阶段被下载（单张 ≤10MB）、上传 MinIO `<docId>/<versionId>/images/` 并用视觉模型生成描述、把链接替换为 MinIO 地址；下载失败或非 URL 引用保留原样。切分方式可由前端 `splitType` 参数选择（SMART/TITLE/LENGTH/SEPARATOR/REGEX，TITLE 可带 `titleLevel`、SEPARATOR 带 `separator`、REGEX 带 `regex`），未传时 TXT 默认 LENGTH、其余默认 SMART（标题+父子分段）；`POST /api/documents/split/{id}` 手动重切同样接受这些参数。事件只携带文档 ID，原始文件从 MinIO 读取；每阶段按持久化状态幂等判定，同一文档使用 Redisson 锁 `document:processing:{id}`。`document/job/DocumentStageRecoveryJob` 由 XXL-Job 触发，扫描超时状态并补发事件（上传/转换/分段超过 1 分钟，转换中超过 15 分钟）；进程内事件不依赖消息队列，数据库状态负责重启补偿。手动切分遇占用返回 HTTP 409，切分事务提交后再发 `Chunked` 事件。
 MinerU 客户端总等待上限为 10 分钟；文件状态为 `running` 且任务 `progress.completed/failed` 持续为 0 超过 5 分钟时提前报错（排队 `pending` 不计入）。这仅缩短卡住时的等待，不会重启服务端 worker；API `/v1/health` 正常也不代表队列正常消费。

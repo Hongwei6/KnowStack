@@ -1,5 +1,8 @@
 package com.knowstack.engine.ai.config;
 
+import com.knowstack.engine.chat.memory.DatabaseChatMemoryStore;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
+import dev.langchain4j.memory.chat.ChatMemoryProvider;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.embedding.EmbeddingModel;
@@ -14,6 +17,12 @@ import java.time.Duration;
 
 @Configuration
 public class AiModelConfig {
+
+    @Bean
+    public ChatMemoryProvider chatMemoryProvider(DatabaseChatMemoryStore memoryStore) {
+        return memoryId -> MessageWindowChatMemory.builder()
+                .id(memoryId).maxMessages(10).chatMemoryStore(memoryStore).build();
+    }
 
     @Bean
     public EmbeddingModel embeddingModel(
