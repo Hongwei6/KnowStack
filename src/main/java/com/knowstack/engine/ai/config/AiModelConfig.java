@@ -1,6 +1,7 @@
 package com.knowstack.engine.ai.config;
 
 import com.knowstack.engine.chat.memory.DatabaseChatMemoryStore;
+import dev.langchain4j.http.client.jdk.JdkHttpClient;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.memory.chat.ChatMemoryProvider;
 import dev.langchain4j.model.chat.ChatModel;
@@ -30,6 +31,7 @@ public class AiModelConfig {
             @Value("${embedding.model}") String model,
             @Value("${embedding.dimensions}") int dimensions) {
         return OpenAiEmbeddingModel.builder()
+                .httpClientBuilder(JdkHttpClient.builder())
                 .baseUrl(baseUrl + "/v1")
                 .apiKey("ollama")
                 .modelName(model)
@@ -42,7 +44,8 @@ public class AiModelConfig {
             @Value("${deepseek.base-url}") String baseUrl,
             @Value("${deepseek.model}") String model,
             @Value("${deepseek.api-key}") String apiKey) {
-        return OpenAiChatModel.builder().baseUrl(baseUrl).apiKey(apiKey).modelName(model).build();
+        return OpenAiChatModel.builder().httpClientBuilder(JdkHttpClient.builder())
+                .baseUrl(baseUrl).apiKey(apiKey).modelName(model).build();
     }
 
     @Bean
@@ -50,7 +53,8 @@ public class AiModelConfig {
             @Value("${deepseek.base-url}") String baseUrl,
             @Value("${deepseek.model}") String model,
             @Value("${deepseek.api-key}") String apiKey) {
-        return OpenAiStreamingChatModel.builder().baseUrl(baseUrl).apiKey(apiKey).modelName(model).build();
+        return OpenAiStreamingChatModel.builder().httpClientBuilder(JdkHttpClient.builder())
+                .baseUrl(baseUrl).apiKey(apiKey).modelName(model).build();
     }
 
     /**
@@ -61,6 +65,7 @@ public class AiModelConfig {
             @Value("${vision.base-url}") String baseUrl,
             @Value("${vision.model}") String model) {
         return OpenAiChatModel.builder()
+                .httpClientBuilder(JdkHttpClient.builder())
                 .baseUrl(baseUrl + "/v1")
                 .apiKey("ollama")
                 .modelName(model)

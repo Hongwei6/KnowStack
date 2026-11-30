@@ -32,11 +32,39 @@
   button.small { width:auto; margin:0; padding:6px 10px; font-size:13px; }
   button.danger { background:#dc2626; }
   .pager { display:flex; align-items:center; justify-content:space-between; margin-top:12px; }
+  .session { margin-bottom:18px; }
+  [hidden] { display:none !important; }
+  dialog { width:min(720px, calc(100vw - 32px)); border:1px solid var(--border); border-radius:12px; padding:24px; color:inherit; }
+  dialog::backdrop { background:rgb(15 23 42 / .4); }
+  .chat-actions { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .chat-actions h2 { flex:1; margin:0; }
+  #chatLog { height: min(380px, 45vh); overflow:auto; margin-top:16px; border:1px solid var(--border); padding:12px; border-radius:8px; }
+  .chat-message { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 16px; }
+  .chat-message strong { display:block; color:var(--muted); font-size:13px; margin-bottom:4px; }
+  textarea { width:100%; resize:vertical; padding:10px; border:1px solid var(--border); border-radius:8px; font:inherit; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>📚 知识库文档上传</h1>
+  <div class="card session">
+    <form id="loginForm">
+      <h2>员工登录</h2>
+      <label for="empId">工号</label>
+      <input id="empId" autocomplete="username" required>
+      <label for="password">密码</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button id="loginButton" type="submit">登录</button>
+    </form>
+    <p id="sessionUser" hidden></p>
+    <button id="logoutButton" class="small" type="button" hidden>退出登录</button>
+    <div class="msg" id="loginMessage" role="status" aria-live="polite"></div>
+  </div>
+  <div id="documentPanel" hidden>
+  <div class="card session">
+    <button id="openChat" class="small" type="button">打开 AI 对话</button>
+    <p class="meta">通用模型对话，暂不检索知识库。</p>
+  </div>
   <div class="card">
     <form id="uploadForm">
       <label for="file">PDF、Word、Markdown、TXT、Excel 或 CSV 文件（表格导入 MySQL）</label>
@@ -75,7 +103,27 @@
       <button class="small" id="next" type="button">下一页</button>
     </div>
   </div>
+  </div>
 </div>
+<dialog id="chatDialog" aria-labelledby="chatTitle">
+  <div class="chat-actions">
+    <h2 id="chatTitle">AI 对话</h2>
+    <button id="newChat" class="small" type="button">新对话</button>
+    <button id="closeChat" class="small" type="button">关闭</button>
+  </div>
+  <label for="chatConversation">历史会话</label>
+  <select id="chatConversation"><option value="">新对话</option></select>
+  <div id="chatLog" role="log" aria-label="对话消息" aria-live="polite"></div>
+  <p id="chatStatus" class="msg" role="status">输入问题开始对话</p>
+  <form id="chatForm">
+    <label for="chatInput">问题</label>
+    <textarea id="chatInput" rows="3" required placeholder="输入问题，点击发送"></textarea>
+    <div class="chat-actions">
+      <button id="sendChat" class="small" type="submit">发送</button>
+      <button id="stopChat" class="small" type="button" disabled>停止生成</button>
+    </div>
+  </form>
+</dialog>
 <script>
 const STAGES = ["UPLOADED","CONVERTING","CONVERTED","CHUNKED","VECTOR_STORED"];
 const STAGE_LABEL = {
@@ -84,6 +132,87 @@ const STAGE_LABEL = {
   STORED:"存储完成"
 };
 const $ = id => document.getElementById(id);
+let pollTimer;
+
+function setAuthenticated(user) {
+  const isStaff = user?.userType === "staff";
+  $("loginForm").hidden = isStaff;
+  $("sessionUser").hidden = !isStaff;
+  $("logoutButton").hidden = !isStaff;
+  $("documentPanel").hidden = !isStaff;
+  $("sessionUser").textContent = isStaff ? `当前员工：${user.name || user.nickname || "员工"}` : "";
+  if (!isStaff) {
+    clearInterval(pollTimer);
+    document.dispatchEvent(new Event("signed-out"));
+    $("historyList").replaceChildren();
+    $("progress").hidden = true;
+    $("msg").textContent = "";
+    $("btn").disabled = false;
+  }
+}
+
+async function request(url, options = {}) {
+  const response = await fetch(url, { ...options, credentials: "same-origin" });
+  const data = await response.json();
+  if (response.status === 401 || data.code === 401) {
+    setAuthenticated(null);
+    $("loginMessage").textContent = "请先登录或重新登录";
+    throw new Error("请先登录或重新登录");
+  }
+  if (!response.ok || (typeof data.code === "number" && data.code !== 200)) {
+    throw new Error(data.msg || data.error || ("HTTP " + response.status));
+  }
+  return data;
+}
+
+$("loginForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("loginButton").disabled = true;
+  $("loginMessage").className = "msg";
+  $("loginMessage").textContent = "登录中…";
+  try {
+    const result = await request("/auth/staffLogin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ empId: $("empId").value.trim(), password: $("password").value })
+    });
+    if (result.data?.userType !== "staff") throw new Error("需要员工登录");
+    $("password").value = "";
+    setAuthenticated(result.data);
+    $("loginMessage").textContent = "登录成功";
+    historyPage = 1;
+    await loadHistory();
+  } catch (err) {
+    $("loginMessage").className = "msg error";
+    $("loginMessage").textContent = err.message;
+  } finally {
+    $("loginButton").disabled = false;
+  }
+});
+
+$("logoutButton").onclick = async () => {
+  try {
+    await request("/auth/logout", { method: "POST" });
+    setAuthenticated(null);
+    $("loginMessage").textContent = "已退出登录";
+  } catch (err) {
+    $("loginMessage").textContent = err.message;
+  }
+};
+
+async function restoreSession() {
+  try {
+    const session = await request("/auth/isLogin");
+    if (!session.data) return;
+    const result = await request("/auth/userInfo");
+    setAuthenticated(result.data);
+    if (result.data?.userType === "staff") await loadHistory();
+    else $("loginMessage").textContent = "文档管理需要员工登录";
+  } catch (err) {
+    $("loginMessage").className = "msg error";
+    $("loginMessage").textContent = err.message;
+  }
+}
 
 $("uploadForm").addEventListener("submit", async e => {
   e.preventDefault();
@@ -106,9 +235,7 @@ $("uploadForm").addEventListener("submit", async e => {
       if (splitType === "SEPARATOR") body.append("separator", $("separator").value);
       if (splitType === "REGEX") body.append("regex", $("regex").value);
     }
-    const res = await fetch("/api/documents/upload", { method: "POST", body });
-    const doc = await res.json();
-    if (!res.ok) throw new Error(doc.error || ("HTTP " + res.status));
+    const doc = await request("/api/documents/upload", { method: "POST", body });
     loadHistory();
     if (doc.status === "STORED") {
       $("msg").textContent = "表格已导入 MySQL，docId=" + doc.docId + "（SQL 查询功能暂未接入）";
@@ -126,19 +253,18 @@ $("uploadForm").addEventListener("submit", async e => {
 
 function poll(docId, fileName) {
   $("progress").hidden = false;
-  const timer = setInterval(async () => {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
     try {
-      const res = await fetch("/api/documents/" + docId);
-      const doc = await res.json();
-      if (!res.ok) throw new Error(doc.error || ("HTTP " + res.status));
+      const doc = await request("/api/documents/" + docId);
       render(doc);
       if (doc.status === "VECTOR_STORED" || doc.status === "STORED") {
-        clearInterval(timer);
+        clearInterval(pollTimer);
         $("msg").textContent = "✅ 索引构建完成";
         $("btn").disabled = false;
       }
     } catch (err) {
-      clearInterval(timer);
+      clearInterval(pollTimer);
       $("msg").className = "msg error";
       $("msg").textContent = "状态查询失败：" + err.message;
       $("btn").disabled = false;
@@ -159,9 +285,7 @@ function render(doc) {
 let historyPage = 1;
 async function loadHistory() {
   try {
-    const response = await fetch("/api/documents?page=" + historyPage + "&size=20");
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+    const data = await request("/api/documents?page=" + historyPage + "&size=20");
     const list = $("historyList");
     list.replaceChildren();
     for (const doc of data.items) {
@@ -177,8 +301,7 @@ async function loadHistory() {
         if (!confirm(`永久删除「${doc.docTitle}」及所有文件、表和向量？此操作不可撤销。`)) return;
         button.disabled = true;
         try {
-          const result = await fetch("/api/documents/" + doc.docId, { method: "DELETE" });
-          if (!result.ok) throw new Error((await result.json()).error || ("HTTP " + result.status));
+          await request("/api/documents/" + doc.docId, { method: "DELETE" });
           await loadHistory();
           $("historyMessage").textContent = "文档 #" + doc.docId + " 已物理删除";
         } catch (err) {
@@ -202,7 +325,7 @@ async function loadHistory() {
 }
 $("previous").onclick = () => { historyPage--; loadHistory(); };
 $("next").onclick = () => { historyPage++; loadHistory(); };
-loadHistory();
+restoreSession();
 
 $("splitType").addEventListener("change", e => {
   $("titleLevel").hidden = e.target.value !== "TITLE";
@@ -210,5 +333,6 @@ $("splitType").addEventListener("change", e => {
   $("regex").hidden = e.target.value !== "REGEX";
 });
 </script>
+<script src="/chat.js"></script>
 </body>
 </html>

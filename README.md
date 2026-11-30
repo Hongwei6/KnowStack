@@ -59,6 +59,14 @@ mvn spring-boot:run '-Dspring-boot.run.jvmArguments=-DsocksNonProxyHosts=localho
 
 IDEA 的 `KnowEngineApplication` 运行配置同样使用 JDK 21，并在 VM options 中设置 `-DsocksNonProxyHosts=localhost|127.*|[::1]|10.244.* -Dhttp.nonProxyHosts=localhost|127.*|[::1]|10.244.*`，修改后重启应用。前者覆盖 MySQL 等套接字连接，后者覆盖 XXL-Job Admin 注册等 HTTP/HTTPS 请求；只设置前者仍可能导致 `ExecutorRegistryThread` 注册超时。Java 的这些参数使用通配符，不使用系统代理排除列表的 CIDR 写法。
 
+上传页面：打开 `http://localhost:8080/`，使用已有在职员工的工号与密码登录后查看、上传和删除文档。页面使用同源 `satoken` Cookie 保持会话，刷新会恢复登录，退出或会话失效后回到登录表单。直接调用接口时也可携带 `satoken` 请求头；客户登录不能管理文档。
+
+首页与真实静态资源允许匿名访问，业务接口仍保留鉴权；未登录/会话失效返回 HTTP 401，非员工访问文档返回 HTTP 403，响应沿用 `{code,msg,data}`。不会按 `.html` 等扩展名放行业务方法。隔离鉴权回归测试：`mvn -Dtest=SaTokenConfigTest test`，无需外部数据库或 Redis。
+
+登录后点击“打开 AI 对话”，可在对话框中发送问题、接收流式回复、新建或切换历史会话、停止生成。前端以表单参数调用 `POST /chat/send`（`content`、可选 `conversationId`），解析具名 SSE：`conversation`、`token`（JSON 字符串，保留空格/换行）、`done`、`error`；通过 `/chat/list`、`/chat/messages` 恢复本人历史。消息保存到 MySQL，模型记忆按会话隔离；访问他人会话返回 404。当前仅通用模型对话，不执行知识库检索或完整 RAG 编排。
+
+模型 HTTP 客户端显式使用 JDK adapter（避免多个 SPI 实现冲突，并使用 JVM 默认 `ProxySelector`）；本机 DeepSeek 联调时原 Spring/Apache adapter 出现 TLS 握手中断，切换后已验证真实两轮回复与历史恢复。代理由运行环境设置，不在代码中硬编码地址，内网直连规则仍按上文配置。对话回归测试：`mvn -Dtest=ChatApplicationServiceTest,SaTokenConfigTest test`。
+
 数据库初始文件：`src/main/resources/sql/tables.sql`、`retrieve_tables.sql`（MySQL `knowstack` 库）及 `src/main/resources/neo4j/test-data.cypher`。需要时手动执行；应用启动不自动导入。**不要在已有图数据库整份执行 `test-data.cypher`：其中包含 `MATCH (n) DETACH DELETE n` 和删除约束的语句。**
 
 持久化模型按 `tables.sql` 的 12 张表建立：`document/entity|mapper`（文档、版本、片段、表元数据）、`chat/entity|mapper`（会话、消息）、`business/entity|mapper`（车辆、订单、员工、用户）及 `rag/entity|mapper`（问答缓存）。Mapper 继承 MyBatis-Plus `BaseMapper`，由应用入口统一扫描；`lock_version` 启用乐观锁，带 `deleted` 字段的表启用逻辑删除。SQL `JSON` 列在实体中保留原始 JSON 字符串，不自动解析为对象。

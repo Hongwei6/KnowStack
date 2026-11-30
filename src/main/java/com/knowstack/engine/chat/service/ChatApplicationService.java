@@ -13,6 +13,7 @@ import com.knowstack.engine.business.service.CarInfoService;
 import com.knowstack.engine.business.service.MyCarService;
 import com.knowstack.engine.business.service.UserRoleService;
 import com.knowstack.engine.chat.constant.ChatSource;
+import com.knowstack.engine.chat.entity.ChatConversation;
 import com.knowstack.engine.chat.entity.ChatParam;
 import com.knowstack.engine.chat.memory.DatabaseChatMemoryStore;
 import com.knowstack.engine.document.entity.TableMeta;
@@ -40,6 +41,9 @@ import org.neo4j.driver.Driver;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 import reactor.core.Disposable;
@@ -126,107 +130,47 @@ public class ChatApplicationService {
     }
 
     /**
-     * 统一流式对话入口。
-     * <p>
-     * 封装原本散落在 {@link cn.hollis.llm.mentor.know.engine.chat.controller.ChatController} 中的完整对话流程：
-     * 会话创建（可选）、异步标题生成、保存用户/助手消息、意图识别、不相关问题兜底通用对话、
-     * 相关问题 RAG 对话。HTTP 接口与钉钉机器人回调均通过此方法复用同一条对话链路。
-     *
-     * @param userId         用户ID
-     * @param content        用户问题
-     * @param conversationId 会话ID（可选，为空则自动创建新会话）
-     * @return 包含进度消息、[DONE] 事件及 LLM token 的 SSE 流
+     * 通用模型对话：按会话隔离记忆，保存消息并返回具名 SSE 事件。
+     * 当前不启用尚未接通的 RAG 编排。
      */
-//    public Flux<String> chat(String userId, String content, String conversationId, ChatSource chatSource) {
-//        // 1. 处理会话：没有 conversationId 则创建新会话
-//        final String finalConversationId;
-//        if (conversationId == null || conversationId.isBlank()) {
-//            String tempTitle = content.substring(0, Math.min(content.length(), 20));
-//            finalConversationId = chatConversationService.createConversation(userId, tempTitle);
-//            log.info("创建新会话: conversationId={}, tempTitle={}", finalConversationId, tempTitle);
-//
-//            // 异步：用虚拟线程调用 LLM 生成摘要标题，完成后回写到数据库
-//            Thread.ofVirtual().name("title-summary-" + finalConversationId).start(() -> {
-//                try {
-//                    OpenAiChatModel titleChatModel = OpenAiChatModel.builder()
-//                            .apiKey(chatModelApiKey)
-//                            .modelName("qwen3.5-flash")
-//                            .temperature(0.7)
-//                            .baseUrl(chatModelBaseUrl)
-//                            .customParameters(Map.of("enable_thinking", false))
-//                            .build();
-//                    TitleSummaryService titleSummaryService = AiServices.builder(TitleSummaryService.class)
-//                            .chatModel(titleChatModel)
-//                            .build();
-//                    String aiTitle = titleSummaryService.generateTitle(content);
-//                    chatConversationService.updateTitle(finalConversationId, aiTitle);
-//                    log.info("异步标题更新完成: conversationId={}, title={}", finalConversationId, aiTitle);
-//                } catch (Exception e) {
-//                    log.warn("异步标题生成失败, 保留临时标题: conversationId={}", finalConversationId, e);
-//                }
-//            });
-//        } else {
-//            finalConversationId = conversationId;
-//        }
-//
-//        // 2. 保存用户消息
-//        String messageId = chatMessageService.saveUserMessage(finalConversationId, content);
-//        String assistantMessageId = chatMessageService.saveAssistantMessage(finalConversationId);
-//
-//        // 3. 流式返回：先发送意图识别进度，再执行意图识别
-//        Flux<String> normalAnswer = Flux.just("[PROGRESS]:正在识别您的意图...")
-//                .concatWith(
-//                        Mono.fromCallable(() -> intentRecognitionService.chat(finalConversationId, content))
-//                                .subscribeOn(Schedulers.boundedElastic())
-//                                .flatMapMany(intentRecognitionResult -> {
-//                                    // 意图识别完成后清除缓存，避免意图识别的AI响应污染后续RAG对话的历史记忆
-//                                    databaseChatMemoryStore.evictCache(finalConversationId);
-//
-//                                    // 4. 如果用户问题不相关，使用一个通用的LLM做对话
-//                                    if (!intentRecognitionResult.related()) {
-//                                        StringBuilder contentBuilder = new StringBuilder();
-//                                        return Flux.concat(
-//                                                Flux.just("[PROGRESS]:正在为您生成回答..."),
-//                                                commonChatService.streamChat(userId, content)
-//                                                        .doOnNext(token -> contentBuilder.append(token))
-//                                                        .doOnComplete(() -> chatMessageService.updateContent(assistantMessageId, contentBuilder.toString()))
-//                                        );
-//                                    }
-//
-//                                    // 5. 相关问题，走RAG流程（进度由内部组件发出）
-//                                    return ragChat(new ChatParam(userId, finalConversationId, messageId, content, assistantMessageId, intentRecognitionResult, chatSource));
-//                                })
-//                );
-//
-//        return Mono.fromCallable(() -> qaCacheService.lookup(content, finalConversationId, messageId, assistantMessageId))
-//                .subscribeOn(Schedulers.boundedElastic())
-//                .flatMapMany(cachedOpt -> {
-//                    if (cachedOpt.isEmpty()) {
-//                        return normalAnswer;
-//                    }
-//                    var cachedAnswer = cachedOpt.get();
-//                    Flux<String> result = Flux.defer(() -> {
-//                        chatMessageService.updateContent(assistantMessageId, cachedAnswer.answer());
-//                        if (!CollectionUtils.isEmpty(cachedAnswer.references())) {
-//                            chatMessageService.updateRagReferences(assistantMessageId, cachedAnswer.references());
-//                        }
-//                        databaseChatMemoryStore.evictCache(finalConversationId);
-//                        return Flux.just(cachedAnswer.answer());
-//                    });
-//                    if (!CollectionUtils.isEmpty(cachedAnswer.references()) && chatSource == ChatSource.USER_WEB) {
-//                        result = result.concatWith(Flux.just("[REFERENCE]:" + JSON.toJSONString(cachedAnswer.references())));
-//                    }
-//                    return result;
-//                })
-//                .doOnError(e -> log.error("流式对话异常: conversationId={}", finalConversationId, e))
-//                .concatWith(chatSource == ChatSource.USER_WEB
-//                        ? Mono.fromCallable(() -> chatMessageService.getByMessageId(assistantMessageId))
-//                            .subscribeOn(Schedulers.boundedElastic())
-//                            .filter(message -> message.getContent() != null && !message.getContent().isBlank())
-//                            .map(message -> "[ANSWER_MESSAGE]:" + assistantMessageId)
-//                        : Mono.empty())
-//                .concatWith(Mono.just("[DONE]:" + finalConversationId));
-//    }
+    public Flux<ServerSentEvent<String>> chat(String userId, String content, String conversationId) {
+        if (content == null || content.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "问题不能为空");
+        }
+        final String id;
+        if (conversationId == null || conversationId.isBlank()) {
+            id = chatConversationService.createConversation(userId, content.substring(0, Math.min(20, content.length())));
+        } else {
+            ChatConversation conversation = chatConversationService.getByConversationId(conversationId);
+            if (conversation == null || !userId.equals(conversation.getUserId())) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在");
+            }
+            id = conversationId;
+        }
+        chatMessageService.saveUserMessage(id, content);
+        String assistantId = chatMessageService.saveAssistantMessage(id);
+        databaseChatMemoryStore.evictCache(id);
+        StringBuilder answer = new StringBuilder();
+        Flux<ServerSentEvent<String>> response = Flux.defer(() -> commonChatService.streamChat(id, content))
+                .subscribeOn(Schedulers.boundedElastic())
+                .switchIfEmpty(Flux.error(new IllegalStateException("模型未返回回答")))
+                .doOnNext(answer::append)
+                .map(token -> ServerSentEvent.builder(JSON.toJSONString(token)).event("token").build())
+                .doOnComplete(() -> chatMessageService.updateContent(assistantId, answer.toString()))
+                .concatWith(Mono.fromSupplier(() -> ServerSentEvent.builder(id).event("done").build()))
+                .onErrorResume(error -> {
+                    log.error("对话失败 conversationId={}", id, error);
+                    if (!answer.isEmpty()) chatMessageService.updateContent(assistantId, answer.toString());
+                    return Flux.just(ServerSentEvent.builder("模型回复失败，请重试").event("error").build());
+                })
+                .doFinally(signal -> {
+                    if (signal == reactor.core.publisher.SignalType.CANCEL && !answer.isEmpty()) {
+                        chatMessageService.updateContent(assistantId, answer.toString());
+                    }
+                    databaseChatMemoryStore.evictCache(id);
+                });
+        return Flux.concat(Mono.just(ServerSentEvent.builder(id).event("conversation").build()), response);
+    }
 
     /**
      * RAG 流式对话。

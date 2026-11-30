@@ -1,15 +1,17 @@
 package com.knowstack.engine.chat.controller;
 
 import com.knowstack.engine.auth.service.AuthService;
-import com.knowstack.engine.chat.constant.ChatSource;
 import com.knowstack.engine.chat.entity.ChatConversation;
 import com.knowstack.engine.chat.service.ChatApplicationService;
 import com.knowstack.engine.chat.service.ChatConversationService;
 import com.knowstack.engine.chat.service.ChatMessageService;
-import dev.langchain4j.data.message.ChatMessage;
+import com.knowstack.engine.chat.entity.ChatMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
 
@@ -39,10 +41,7 @@ public class ChatController {
      * 流式对话接口
      * <p>
      * 入参：content（用户问题）、conversationId（可选）
-     * 返回：SSE 流，每个 token 逐字推送；流结束前推送一条 [DONE] 事件携带 conversationId
-     * <p>
-     * 进度通知格式：{@code [PROGRESS]:xxx...}，用于在前端展示当前处理阶段，减少等待焦虑。
-     * 推送环节包括：意图识别、问题改写、问题路由、排序筛选、生成回答等。
+     * 返回具名 SSE：conversation（会话ID）、token（JSON 字符串）、done（完成）、error（失败）。
      * <p>
      * userId 从 sa-token session 中获取，无需前端传递。
      *
@@ -50,12 +49,11 @@ public class ChatController {
      * @param conversationId 会话ID（可选，不传则自动创建新会话）
      */
     @PostMapping(value = "/send", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<String> send(
+    public Flux<ServerSentEvent<String>> send(
             @RequestParam String content,
             @RequestParam(required = false) String conversationId) {
         String userId = authService.getCurrentUserId();
-//        return chatApplicationService.chat(userId, content, conversationId, ChatSource.USER_WEB);
-        return null;
+        return chatApplicationService.chat(userId, content, conversationId);
     }
 
     /**
@@ -76,8 +74,8 @@ public class ChatController {
      */
     @GetMapping("/messages")
     public List<ChatMessage> listMessages(@RequestParam String conversationId) {
-//        return chatMessageService.getMessagesByConversationId(conversationId);
-        return null;
+        requireOwnConversation(conversationId);
+        return chatMessageService.getMessagesByConversationId(conversationId);
     }
 
     /**
@@ -87,7 +85,15 @@ public class ChatController {
      */
     @DeleteMapping("/{conversationId}")
     public boolean deleteConversation(@PathVariable String conversationId) {
+        requireOwnConversation(conversationId);
         chatMessageService.deleteMessagesByConversationId(conversationId);
         return chatConversationService.deleteConversation(conversationId);
+    }
+
+    private void requireOwnConversation(String conversationId) {
+        ChatConversation conversation = chatConversationService.getByConversationId(conversationId);
+        if (conversation == null || !authService.getCurrentUserId().equals(conversation.getUserId())) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "会话不存在");
+        }
     }
 }
