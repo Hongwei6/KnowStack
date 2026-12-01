@@ -65,6 +65,12 @@ IDEA 的 `KnowEngineApplication` 运行配置同样使用 JDK 21，并在 VM opt
 
 登录后点击“打开 AI 对话”，可在对话框中发送问题、接收流式回复、新建或切换历史会话、停止生成。前端以表单参数调用 `POST /chat/send`（`content`、可选 `conversationId`），解析具名 SSE：`conversation`、`token`（JSON 字符串，保留空格/换行）、`done`、`error`；通过 `/chat/list`、`/chat/messages` 恢复本人历史。消息保存到 MySQL，模型记忆按会话隔离；访问他人会话返回 404。当前仅通用模型对话，不执行知识库检索或完整 RAG 编排。
 
+对话框左侧常驻“历史会话”列表，显示标题、更新时间和会话数量；点击记录加载消息并继续提问，“新对话”开启独立会话。“刷新历史”可获取异步生成后的最新标题；打开对话框和回答结束也会刷新列表。无记录和加载失败均有提示，历史消息读取失败时清空选中会话，避免向未加载的会话误发问题；窄屏列表显示在消息区上方。
+
+选中历史会话后点击“删除选中会话”，确认后调用 `DELETE /chat/{conversationId}` 删除会话及其消息，成功后清空当前对话并刷新历史；取消不删除，失败显示错误并保留当前内容。未选中会话、加载消息或正在生成回复时禁用删除按钮。
+
+新会话先以前 20 个字符作为临时标题，随后由 `title-summary-<conversationId>` 虚拟线程异步生成中文标题并写回数据库，不等待标题完成即可开始 SSE 回复；生成失败或返回空标题时保留临时标题，追问不重新生成。标题模型及 AI Service 为单例，无会话记忆，超时 30 秒、不重试。默认复用 DeepSeek 的地址、模型和密钥；可在本地配置覆盖 `title-summary.base-url`、`title-summary.model`、`title-summary.api-key`，接入千问兼容端点时将模型设为 `qwen3.5-flash` 并配置该端点的密钥（自动传 `enable_thinking=false`）。重新打开对话框或完成回答后重新加载的历史列表会读取最新标题。
+
 模型 HTTP 客户端显式使用 JDK adapter（避免多个 SPI 实现冲突，并使用 JVM 默认 `ProxySelector`）；本机 DeepSeek 联调时原 Spring/Apache adapter 出现 TLS 握手中断，切换后已验证真实两轮回复与历史恢复。代理由运行环境设置，不在代码中硬编码地址，内网直连规则仍按上文配置。对话回归测试：`mvn -Dtest=ChatApplicationServiceTest,SaTokenConfigTest test`。
 
 数据库初始文件：`src/main/resources/sql/tables.sql`、`retrieve_tables.sql`（MySQL `knowstack` 库）及 `src/main/resources/neo4j/test-data.cypher`。需要时手动执行；应用启动不自动导入。**不要在已有图数据库整份执行 `test-data.cypher`：其中包含 `MATCH (n) DETACH DELETE n` 和删除约束的语句。**

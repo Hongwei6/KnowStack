@@ -15,8 +15,9 @@ function chatMessage(role, content) {
 }
 
 function chatBusy(busy) {
-  for (const id of ["sendChat", "newChat", "chatConversation", "chatInput"]) $(id).disabled = busy;
+  for (const id of ["sendChat", "newChat", "chatConversation", "chatInput", "refreshChatHistory"]) $(id).disabled = busy;
   $("stopChat").disabled = !busy;
+  $("deleteChat").disabled = busy || !chatId;
 }
 
 function newChat() {
@@ -25,18 +26,54 @@ function newChat() {
   $("chatLog").replaceChildren();
   $("chatInput").value = "";
   $("chatStatus").textContent = "输入问题开始对话";
+  $("deleteChat").disabled = true;
 }
 
 async function chatList() {
-  const conversations = await request("/chat/list");
-  const select = $("chatConversation");
-  select.replaceChildren(new Option("新对话", ""));
-  for (const conversation of conversations) {
-    select.add(new Option(conversation.title || "未命名对话", conversation.conversationId));
+  $("chatHistoryStatus").textContent = "正在加载历史会话…";
+  $("refreshChatHistory").disabled = true;
+  try {
+    const conversations = await request("/chat/list");
+    const select = $("chatConversation");
+    select.replaceChildren(new Option("＋ 新对话", ""));
+    for (const conversation of conversations) {
+      const date = conversation.updatedAt ? new Date(conversation.updatedAt) : null;
+      const time = date && !Number.isNaN(date.getTime()) ? " · " + date.toLocaleString("zh-CN") : "";
+      select.add(new Option((conversation.title || "未命名对话") + time, conversation.conversationId));
+    }
+    select.value = chatId;
+    $("chatHistoryStatus").textContent = conversations.length
+      ? `共 ${conversations.length} 个会话，点击查看并继续对话`
+      : "暂无历史会话，发送问题后自动保存";
+  } catch (error) {
+    $("chatHistoryStatus").textContent = "历史加载失败：" + error.message;
+    throw error;
+  } finally {
+    $("refreshChatHistory").disabled = Boolean(chatAbort);
   }
-  select.value = chatId;
 }
 
+$("refreshChatHistory").onclick = async () => {
+  try { await chatList(); } catch (error) { $("chatStatus").textContent = error.message; }
+};
+$("deleteChat").onclick = async () => {
+  if (!chatId || chatAbort || !confirm("确定删除该会话及其全部消息？删除后无法恢复。")) return;
+  const id = chatId;
+  chatBusy(true);
+  $("stopChat").disabled = true;
+  $("chatStatus").textContent = "正在删除会话…";
+  try {
+    const deleted = await request("/chat/" + encodeURIComponent(id), { method: "DELETE" });
+    if (deleted !== true) throw new Error("删除失败，请刷新历史后重试");
+    newChat();
+    $("chatStatus").textContent = "会话已删除";
+    await chatList();
+  } catch (error) {
+    $("chatStatus").textContent = error.message;
+  } finally {
+    chatBusy(false);
+  }
+};
 $("openChat").onclick = async () => {
   $("chatDialog").showModal();
   try {
@@ -62,6 +99,7 @@ $("chatConversation").onchange = async () => {
   $("chatLog").replaceChildren();
   if (!chatId) return newChat();
   chatBusy(true);
+  $("chatStatus").textContent = "正在加载历史消息…";
   $("stopChat").disabled = true;
   try {
     const messages = await request("/chat/messages?" + new URLSearchParams({ conversationId: chatId }));
@@ -71,6 +109,9 @@ $("chatConversation").onchange = async () => {
     $("chatStatus").textContent = "可以继续提问";
   } catch (error) {
     $("chatStatus").textContent = error.message;
+    chatId = "";
+    $("chatConversation").value = "";
+    $("chatLog").replaceChildren();
   } finally {
     chatBusy(false);
   }

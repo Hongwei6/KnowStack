@@ -1,6 +1,8 @@
 package com.knowstack.engine.ai.config;
 
 import com.knowstack.engine.chat.memory.DatabaseChatMemoryStore;
+import com.knowstack.engine.ai.service.TitleSummaryService;
+import dev.langchain4j.service.AiServices;
 import dev.langchain4j.http.client.jdk.JdkHttpClient;
 import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.memory.chat.ChatMemoryProvider;
@@ -15,6 +17,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.time.Duration;
+import java.util.Map;
 
 @Configuration
 public class AiModelConfig {
@@ -55,6 +58,21 @@ public class AiModelConfig {
             @Value("${deepseek.api-key}") String apiKey) {
         return OpenAiStreamingChatModel.builder().httpClientBuilder(JdkHttpClient.builder())
                 .baseUrl(baseUrl).apiKey(apiKey).modelName(model).build();
+    }
+
+    @Bean
+    public TitleSummaryService titleSummaryService(
+            @Value("${title-summary.base-url:${deepseek.base-url}}") String baseUrl,
+            @Value("${title-summary.model:${deepseek.model}}") String model,
+            @Value("${title-summary.api-key:${deepseek.api-key}}") String apiKey) {
+        var builder = OpenAiChatModel.builder()
+                .httpClientBuilder(JdkHttpClient.builder())
+                .baseUrl(baseUrl).apiKey(apiKey).modelName(model)
+                .temperature(0.7).timeout(Duration.ofSeconds(30)).maxRetries(0);
+        if (model.startsWith("qwen")) {
+            builder.customParameters(Map.of("enable_thinking", false));
+        }
+        return AiServices.builder(TitleSummaryService.class).chatModel(builder.build()).build();
     }
 
     /**

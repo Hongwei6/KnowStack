@@ -5,6 +5,7 @@ import com.knowstack.engine.ai.constant.KnowEngineIntent;
 import com.knowstack.engine.ai.service.CommonChatService;
 import com.knowstack.engine.ai.service.IntentRecognitionService;
 import com.knowstack.engine.ai.service.PromptService;
+import com.knowstack.engine.ai.service.TitleSummaryService;
 import com.knowstack.engine.business.converter.CarInfoConverter;
 import com.knowstack.engine.business.converter.MyCarConverter;
 import com.knowstack.engine.business.entity.CarInfo;
@@ -85,6 +86,9 @@ public class ChatApplicationService {
     private ChatConversationService chatConversationService;
 
     @Autowired
+    private TitleSummaryService titleSummaryService;
+
+    @Autowired
     private ChatMessageService chatMessageService;
 
 //    @Autowired
@@ -140,6 +144,22 @@ public class ChatApplicationService {
         final String id;
         if (conversationId == null || conversationId.isBlank()) {
             id = chatConversationService.createConversation(userId, content.substring(0, Math.min(20, content.length())));
+            Thread.ofVirtual().name("title-summary-" + id).start(() -> {
+                try {
+                    String title = titleSummaryService.generateTitle(content);
+                    if (title != null && !title.isBlank()) {
+                        title = title.strip().replaceAll("^[\"“”]+|[\"“”]+$", "").strip();
+                        if (!title.isBlank()) {
+                            title = title.substring(0, title.offsetByCodePoints(0, Math.min(20, title.codePointCount(0, title.length()))));
+                            if (!chatConversationService.updateTitle(id, title)) {
+                                log.warn("异步标题更新失败, 保留临时标题: conversationId={}", id);
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    log.warn("异步标题生成失败, 保留临时标题: conversationId={}", id, e);
+                }
+            });
         } else {
             ChatConversation conversation = chatConversationService.getByConversationId(conversationId);
             if (conversation == null || !userId.equals(conversation.getUserId())) {
